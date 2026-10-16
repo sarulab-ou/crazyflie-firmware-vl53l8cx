@@ -102,16 +102,18 @@
  *   - Remove the propellers if you are only checking the electrical side.
  *
  * Thrust command (in motor units) -- same scale as stabilizer.thrust. */
-#define MIN_THRUST  0
+#define MIN_THRUST  1000
 #define MAX_THRUST  60000
 
 /* Hover value measured in log00 (chamber.thrust averaged over HOVER). */
 #define BENCH_THRUST        44293
 
-#define BENCH_START_DELAY_MS 10000  /* hands-clear pause before anything spins */
+#define BENCH_START_DELAY_MS 1000  /* hands-clear pause before anything spins */
 #define BENCH_RAMP_MS         2000  /* 0 -> BENCH_THRUST ramp */
-#define BENCH_RAMP_STEPS        40
-#define BENCH_HOLD_MS        45000  /* time held at BENCH_THRUST */
+#define BENCH_RAMP_STEPS        25
+#define BENCH_HOLD_MS        30000  /* time held at BENCH_THRUST */
+
+int vl53l8cx_deck_interval = 25000;  /*100ms*/
 
 /* Private variable */
 static bool selftestPassed;
@@ -383,7 +385,11 @@ void flightTask(void *param)
     vTaskDelay(pdMS_TO_TICKS(BENCH_RAMP_MS / BENCH_RAMP_STEPS));
   }
 
-  vTaskDelay(pdMS_TO_TICKS(BENCH_HOLD_MS));
+  led_debug(BENCH_HOLD_MS / 2, 1, LED_BLUE_L);
+  vl53l8cx_deck_interval = 200;  /* 200ms に変更 */
+  led_debug(BENCH_HOLD_MS / 2, 2, LED_BLUE_L);
+  vl53l8cx_deck_interval = 100;  /* 200ms に変更 */
+  led_debug(BENCH_HOLD_MS / 2, 3, LED_BLUE_L);
 
   /* Ramp down and hand the motors back to the stabilizer. */
   for (uint32_t i = BENCH_RAMP_STEPS; i > 0; i--) {
@@ -393,6 +399,31 @@ void flightTask(void *param)
   paramSetInt(idMotM1, MIN_THRUST);
   paramSetInt(idMotEnable, 0);
   supervisorRequestArming(false);
+
+
+
+  // /* Simple scripted flight: wait for system start, takeoff, hover 3s, land */
+  // systemWaitStart();
+  // /* short delay to let other subsystems initialize */
+  // ledClearAll();
+  // led_debug(1000, 5, LED_BLUE_L);
+
+  // /* Arm the system before flight. Brushless platforms (e.g. CF2.1 Brushless)
+  //  * require explicit arming before the motors will spin; brushed platforms
+  //  * also accept the request. Wait until arming succeeds. */
+  // while (!supervisorIsArmed()) {
+  //   supervisorRequestArming(true);
+  //   vTaskDelay(pdMS_TO_TICKS(100));
+  // }
+
+  // /* Takeoff to 5.0 m over 10.0 s */
+  // crtpCommanderHighLevelTakeoff(5.0f, 10.0f);
+
+  // /* Hover for 3 seconds */
+  // // vTaskDelay(pdMS_TO_TICKS(6000));
+
+  // /* Land to ground (0.0 m) over 1.0 s */
+  // // crtpCommanderHighLevelLand(0.0f, 1.0f);
 
   vTaskDelete(NULL);
 }

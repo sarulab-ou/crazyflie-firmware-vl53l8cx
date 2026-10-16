@@ -36,7 +36,8 @@
 #include "position_controller.h"
 
 #define MIN_THRUST  1000
-#define MAX_THRUST  60000
+// #define MAX_THRUST  60000
+#define MAX_THRUST  44293
 
 /**
  * CRTP commander rpyt packet format

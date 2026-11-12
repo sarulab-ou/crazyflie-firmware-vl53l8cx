@@ -85,6 +85,9 @@
 
 #include "crtp_commander_high_level.h"
 #include "supervisor.h"
+#ifdef CONFIG_DECK_USD
+#include "usddeck.h"
+#endif
 
 /* ===================== Bench thrust test (flightTask) =====================
  * Spins ALL FOUR props at one fixed thrust command, for measuring the thrust
@@ -111,9 +114,60 @@
 #define BENCH_START_DELAY_MS 1000  /* hands-clear pause before anything spins */
 #define BENCH_RAMP_MS         2000  /* 0 -> BENCH_THRUST ramp */
 #define BENCH_RAMP_STEPS        25
-#define BENCH_HOLD_MS        30000  /* time held at BENCH_THRUST */
+#define BENCH_HOLD_MS        15000  /* time held at BENCH_THRUST */
 
-int vl53l8cx_deck_interval = 25000;  /*100ms*/
+/* MCU -> vl53l8cx deck polling interval [ms]. Read every loop by
+ * vl53l8cxGetTofTask, so flightTask can change it at run time. */
+volatile int vl53l8cx_deck_interval = 33;
+
+/* Intervals swept by flightTask, one log file per entry. */
+int vl53l8cx_deck_interval_list[] = {33, 40, 50, 67, 100, 200}; /* 30Hz, 25Hz, 20Hz, 15Hz, 10Hz, 5Hz */
+#define VL53L8CX_INTERVAL_COUNT (sizeof(vl53l8cx_deck_interval_list) / sizeof(vl53l8cx_deck_interval_list[0]))
+
+#define BENCH_RUN_HOLD_MS   10000  /* time held at BENCH_THRUST in each run */
+#define BENCH_RUN_GAP_MS     3000  /* props stopped between runs */
+#define BENCH_SETTLE_MS       500  /* after changing the interval, before logging */
+#define USD_TIMEOUT_MS       2000  /* max wait for a log file to open / close */
+#define USD_START_TIMEOUT_MS 10000  /* first start may wait for SD init (after calibration) */
+
+#ifdef CONFIG_DECK_USD
+/* uSD log file name tag: "_vl<sensors>_<Hz>Hz_", e.g. log_vl11_20Hz_00
+ * (config.txt file name "log" + tag + 2-digit counter). Numbers are
+ * zero-padded to at least 2 digits.
+ * Hz is derived from vl53l8cx_deck_interval [ms] (rounded).
+ * (snprintf is not used: it pulls in newlib stdio, which does not link.) */
+static size_t appendUint(char* buf, size_t pos, size_t size, unsigned v, int minDigits)
+{
+  char tmp[10];
+  int n = 0;
+  do { tmp[n++] = (char)('0' + v % 10); v /= 10; } while ((v || n < minDigits) && n < (int)sizeof(tmp));
+  while (n > 0 && pos + 1 < size) { buf[pos++] = tmp[--n]; }
+  return pos;
+}
+
+static size_t appendStr(char* buf, size_t pos, size_t size, const char* str)
+{
+  while (*str && pos + 1 < size) { buf[pos++] = *str++; }
+  return pos;
+}
+
+void usddeckFilenameTag(char* buf, size_t size)
+{
+  if (size == 0) {
+    return;
+  }
+  unsigned hz = vl53l8cx_deck_interval > 0
+                  ? (unsigned)((1000 + vl53l8cx_deck_interval / 2) / vl53l8cx_deck_interval)
+                  : 0;
+  size_t pos = 0;
+  pos = appendStr(buf, pos, size, "_vl");
+  pos = appendUint(buf, pos, size, (unsigned)vl53l8cx_NUM_SENSORS, 2);
+  pos = appendStr(buf, pos, size, "_");
+  pos = appendUint(buf, pos, size, hz, 2);
+  pos = appendStr(buf, pos, size, "Hz_");
+  buf[pos] = 0;
+}
+#endif
 
 /* Private variable */
 static bool selftestPassed;
@@ -238,7 +292,7 @@ int Ranging_Basic_init(uint16_t DevAddr, VL53L8CX_Configuration* Dev)
         return 0;
     }else{
       // when success, blink the LED to indicate which sensor is initialized
-        led_debug(100, (DevAddr+1) * 10, LED_GREEN_L);
+        // led_debug(100, (DevAddr+1) * 10, LED_GREEN_L);
         return 1;
     }
 }
@@ -333,7 +387,6 @@ void vl53l8cxGetTofTask(void *param){
     xSemaphoreGive(vl53l8cxGetTofDoneSem);
     // 正確に10Hzで回すため、処理時間を吸収する vTaskDelayUntil を使う
     TickType_t xLastWakeTime = xTaskGetTickCount();
-    const TickType_t xPeriod = pdMS_TO_TICKS(vl53l8cx_deck_interval);  // 10Hz
 
     systemWaitStart();
     while(1){
@@ -342,8 +395,10 @@ void vl53l8cxGetTofTask(void *param){
         Gget_Ranging();
         vl53l8cxRangingUs = (uint32_t)(usecTimestamp() - rangingStart);
         spiEndTransaction();
-        vTaskDelayUntil(&xLastWakeTime, xPeriod);  // 前回起床から100ms周期
-        vl53l8cxCorrectedRangingUs = vl53l8cxRangingUs > vl53l8cx_deck_interval * 1000 ? 1 : 0;
+        /* 周期は毎回読み直す (flightTask が実行中に切り替えるため) */
+        const int intervalMs = vl53l8cx_deck_interval;
+        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(intervalMs));
+        vl53l8cxCorrectedRangingUs = vl53l8cxRangingUs > (uint32_t)intervalMs * 1000 ? 1 : 0;
     }
 }
 
@@ -353,6 +408,8 @@ void flightTask(void *param)
   systemWaitStart();
   ledClearAll();
   led_debug(1000, 5, LED_BLUE_L);
+  // vl53l8cx_deck_interval =20;  /* 200ms に変更 */
+  // 50, 67, 100, 200
 
   /* motorPowerSet.enable == 3 feeds motorPowerSet.m1 to ALL FOUR motors
    * through motorsCompensateBatteryVoltage(), which is exactly what the
@@ -367,38 +424,68 @@ void flightTask(void *param)
     target = MAX_THRUST;
   }
 
-  // DEBUG_PRINT("BENCH: starting in %d ms, thrust=%lu\n",
-  //             BENCH_START_DELAY_MS, (unsigned long)target);
+#ifdef CONFIG_DECK_USD
+  /* Expected: logging is NOT running yet (config.txt: enable on startup = 0).
+   * If it is, close that file so every run below gets its own file. */
+  usddeckStopLogging(USD_TIMEOUT_MS);
+#endif
+
   vTaskDelay(pdMS_TO_TICKS(BENCH_START_DELAY_MS));
 
-  /* Brushless ESCs will not accept a throttle command until armed. */
-  while (!supervisorIsArmed()) {
-    supervisorRequestArming(true);
-    vTaskDelay(pdMS_TO_TICKS(100));
-  }
+  /* One run per polling rate: switch rate -> start log -> spin -> stop log. */
+  for (uint32_t run = 0; run < VL53L8CX_INTERVAL_COUNT; run++) {
+    vl53l8cx_deck_interval = vl53l8cx_deck_interval_list[run];
+    DEBUG_PRINT("BENCH run %lu/%u: interval=%d ms\n", (unsigned long)(run + 1),
+                (unsigned)VL53L8CX_INTERVAL_COUNT, vl53l8cx_deck_interval);
+    /* let vl53l8cxGetTofTask run a few cycles at the new rate */
+    vTaskDelay(pdMS_TO_TICKS(BENCH_SETTLE_MS));
 
-  /* Ramp up, so the frame is not kicked by a step input. */
-  paramSetInt(idMotM1, MIN_THRUST);
-  paramSetInt(idMotEnable, 3);
-  for (uint32_t i = 1; i <= BENCH_RAMP_STEPS; i++) {
-    paramSetInt(idMotM1, (int)(target * i / BENCH_RAMP_STEPS));
-    vTaskDelay(pdMS_TO_TICKS(BENCH_RAMP_MS / BENCH_RAMP_STEPS));
-  }
+#ifdef CONFIG_DECK_USD
+    /* file name gets the current rate, e.g. log_vl11_30Hz_00 */
+    if (!usddeckStartLogging(USD_START_TIMEOUT_MS)) {
+      DEBUG_PRINT("uSD logging start failed\n");
+    }
+#endif
 
-  led_debug(BENCH_HOLD_MS / 2, 1, LED_BLUE_L);
-  vl53l8cx_deck_interval = 200;  /* 200ms に変更 */
-  led_debug(BENCH_HOLD_MS / 2, 2, LED_BLUE_L);
-  vl53l8cx_deck_interval = 100;  /* 200ms に変更 */
-  led_debug(BENCH_HOLD_MS / 2, 3, LED_BLUE_L);
+    /* Brushless ESCs will not accept a throttle command until armed. */
+    while (!supervisorIsArmed()) {
+      supervisorRequestArming(true);
+      vTaskDelay(pdMS_TO_TICKS(100));
+    }
 
-  /* Ramp down and hand the motors back to the stabilizer. */
-  for (uint32_t i = BENCH_RAMP_STEPS; i > 0; i--) {
-    paramSetInt(idMotM1, (int)(target * i / BENCH_RAMP_STEPS));
-    vTaskDelay(pdMS_TO_TICKS(BENCH_RAMP_MS / BENCH_RAMP_STEPS));
+    /* Ramp up, so the frame is not kicked by a step input. */
+    paramSetInt(idMotM1, MIN_THRUST);
+    paramSetInt(idMotEnable, 3);
+    for (uint32_t i = 1; i <= BENCH_RAMP_STEPS; i++) {
+      paramSetInt(idMotM1, (int)(target * i / BENCH_RAMP_STEPS));
+      vTaskDelay(pdMS_TO_TICKS(BENCH_RAMP_MS / BENCH_RAMP_STEPS));
+    }
+
+    /* Hold (LED blinks at 2Hz; led_debug(ms, f, ...) lasts 2*ms) */
+    led_debug(BENCH_RUN_HOLD_MS / 2, 2, LED_BLUE_L);
+
+    /* Ramp down and hand the motors back to the stabilizer. */
+    for (uint32_t i = BENCH_RAMP_STEPS; i > 0; i--) {
+      paramSetInt(idMotM1, (int)(target * i / BENCH_RAMP_STEPS));
+      vTaskDelay(pdMS_TO_TICKS(BENCH_RAMP_MS / BENCH_RAMP_STEPS));
+    }
+    paramSetInt(idMotM1, MIN_THRUST);
+    paramSetInt(idMotEnable, 0);
+    supervisorRequestArming(false);
+
+#ifdef CONFIG_DECK_USD
+    /* Flush and close this run's file before switching the rate. */
+    if (usddeckStopLogging(USD_TIMEOUT_MS)) {
+      DEBUG_PRINT("uSD logging stopped, file closed\n");
+    } else {
+      DEBUG_PRINT("uSD logging stop timed out\n");
+    }
+#endif
+
+    if (run + 1 < VL53L8CX_INTERVAL_COUNT) {
+      vTaskDelay(pdMS_TO_TICKS(BENCH_RUN_GAP_MS));
+    }
   }
-  paramSetInt(idMotM1, MIN_THRUST);
-  paramSetInt(idMotEnable, 0);
-  supervisorRequestArming(false);
 
 
 
@@ -445,7 +532,9 @@ void systemTask(void *arg)
   if (xTaskCreate(vl53l8cxInitTask, "vl53l8cxInitTask", 512, NULL, 2, NULL) != pdPASS) {
     while(1);
   }
-  xTaskCreate(vl53l8cxGetTofTask, "vl53l8cxGetTofTask", 1024, NULL, 2, NULL);
+  /* Task name must stay shorter than configMAX_TASK_NAME_LEN (10): taskload.c
+   * matches it by exact name ("TOFGET") to report taskload.VL53L8CX. */
+  xTaskCreate(vl53l8cxGetTofTask, "TOFGET", 1024, NULL, 2, NULL);
   xSemaphoreTake(vl53l8cxGetTofDoneSem, portMAX_DELAY);
 
   ledSet(CHG_LED, 1);

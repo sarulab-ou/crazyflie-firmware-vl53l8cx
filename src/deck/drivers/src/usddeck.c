@@ -108,7 +108,8 @@ typedef struct usdLogEventConfig_s {
 } usdLogEventConfig_t;
 
 typedef struct usdLogConfig_s {
-  char filename[13];
+  char baseName[20];  /* file name from config.txt, e.g. "log" */
+  char filename[40];  /* actual file name: baseName + tag + 2-digit counter */
   uint16_t frequency;
   uint16_t bufferSize;
   bool enableOnStartup;
@@ -237,6 +238,8 @@ static SemaphoreHandle_t logFileMutex;
 static SemaphoreHandle_t logBufferMutex;
 static ringBuffer_t logBuffer;
 static TaskHandle_t xHandleWriteTask;
+/* true while the log file is open (between f_open and f_close) */
+static volatile bool logFileOpen = false;
 
 static bool enableLogging;
 static uint32_t lastFileSize = 0;
@@ -454,21 +457,21 @@ static bool initSuccess = false;
 
 static void usdInit(DeckInfo *info)
 {
-  ledClearAll();
-  led_debug(500,10, LED_BLUE_L);
+  // ledClearAll();
+  // led_debug(500,10, LED_BLUE_L);
   if (!isInit) {
-    led_debug(500,10, LED_GREEN_R);
+    // led_debug(500,10, LED_GREEN_R);
     memoryRegisterHandler(&memDef);
 
     logFileMutex = xSemaphoreCreateMutex();
     logBufferMutex = xSemaphoreCreateMutex();
     shutdownMutex = xSemaphoreCreateBinary();
 
-    led_debug(500,10, LED_GREEN_L);
+    // led_debug(500,10, LED_GREEN_L);
     /* try to mount drives before creating the tasks */
     if (f_mount(&FatFs, "", 1) == FR_OK) {
       DEBUG_PRINT("mount SD-Card [OK].\n");
-      led_debug(500,10, LED_GREEN_R);
+      // led_debug(500,10, LED_GREEN_R);
       /* create usd-log task */
       xTaskCreate(usdLogTask, USDLOG_TASK_NAME,
                   USDLOG_TASK_STACKSIZE, NULL,
@@ -555,16 +558,18 @@ static void usdGracefulShutdownCallback()
   xSemaphoreTake(shutdownMutex, M2T(timeout));
 }
 
+static void usdBuildFilename(void);
+
 static void usdLogTask(void* prm)
 {
   TickType_t lastWakeTime = xTaskGetTickCount();
-  ledClearAll();
-  led_debug(1000,5, LED_BLUE_L);
-  DEBUG_PRINT("wait for sensors\n");
+  // ledClearAll();
+  // led_debug(1000,5, LED_BLUE_L);
+  // DEBUG_PRINT("wait for sensors\n");
 
   systemWaitStart();
-  ledClearAll();
-  led_debug(1000,5, LED_GREEN_R);
+  // ledClearAll();
+  // led_debug(1000,5, LED_GREEN_R);
   /* wait until sensor calibration is done
    * (memory of bias calculation buffer is free again) */
   while(!sensorsAreCalibrated()) {
@@ -589,16 +594,9 @@ static void usdLogTask(void* prm)
       if (!line) break;
       usdLogConfig.bufferSize = strtol(line, &endptr, 10);
       // file name
-      line = f_gets_without_comments(usdLogConfig.filename, sizeof(usdLogConfig.filename), &logFile);
+      line = f_gets_without_comments(usdLogConfig.baseName, sizeof(usdLogConfig.baseName), &logFile);
       if (!line) break;
-
-      int l = strlen(usdLogConfig.filename);
-      if (l > sizeof(usdLogConfig.filename) - 3) {
-        l = sizeof(usdLogConfig.filename) - 3;
-      }
-      usdLogConfig.filename[l] = '0';
-      usdLogConfig.filename[l+1] = '0';
-      usdLogConfig.filename[l+2] = 0;
+      usdBuildFilename();
 
       // enable on startup
       line = f_gets_without_comments(readBuffer, sizeof(readBuffer), &logFile);
@@ -751,6 +749,79 @@ static void usdLogTask(void* prm)
   vTaskDelete(NULL);
 }
 
+/* Default: no tag. Override (non-weak definition) elsewhere in the firmware
+ * to add build/run-time info to the log file name. */
+__attribute__((weak)) void usddeckFilenameTag(char* buf, size_t size)
+{
+  if (size > 0) {
+    buf[0] = 0;
+  }
+}
+
+bool usddeckStartLogging(uint32_t timeoutMs)
+{
+  const TickType_t start = xTaskGetTickCount();
+  const TickType_t timeout = M2T(timeoutMs);
+
+  /* config.txt is parsed only after sensor calibration, so the writer task
+   * may not exist yet right after boot: wait for it. */
+  while (!initSuccess || xHandleWriteTask == 0) {
+    if (xTaskGetTickCount() - start > timeout) {
+      return false;
+    }
+    vTaskDelay(M2T(50));
+  }
+
+  /* Same effect as setting the parameter usd.logging = 1 */
+  enableLogging = true;
+
+  /* Wake the writer so it creates a new file (name rebuilt with the
+   * current tag). Resume repeatedly: a resume while the writer is still
+   * running (e.g. right after a stop) has no effect. */
+  while (!logFileOpen) {
+    if (xTaskGetTickCount() - start > timeout || xHandleWriteTask == 0) {
+      return false;
+    }
+    vTaskResume(xHandleWriteTask);
+    vTaskDelay(M2T(10));
+  }
+  return true;
+}
+
+bool usddeckStopLogging(uint32_t timeoutMs)
+{
+  if (!initSuccess || xHandleWriteTask == 0) {
+    /* SD card not usable or writer not running: nothing to close */
+    return true;
+  }
+
+  /* Same effect as setting the parameter usd.logging = 0 */
+  enableLogging = false;
+
+  const TickType_t start = xTaskGetTickCount();
+  const TickType_t timeout = M2T(timeoutMs);
+
+  /* Wake the writer so it leaves its write loop, flushes the ring buffer,
+   * writes the CRC and closes the file. */
+  while (logFileOpen) {
+    if (xTaskGetTickCount() - start > timeout) {
+      return false;
+    }
+    vTaskResume(xHandleWriteTask);
+    vTaskDelay(M2T(10));
+  }
+
+  /* The writer holds logFileMutex for the whole open/write/close sequence,
+   * so taking it guarantees no file operation is still in progress. */
+  TickType_t elapsed = xTaskGetTickCount() - start;
+  TickType_t remaining = elapsed < timeout ? timeout - elapsed : 0;
+  if (xSemaphoreTake(logFileMutex, remaining) != pdTRUE) {
+    return false;
+  }
+  xSemaphoreGive(logFileMutex);
+  return true;
+}
+
 bool usddeckLoggingEnabled(void)
 {
   return enableLogging;
@@ -814,6 +885,26 @@ static bool handleMemRead(const uint8_t internal_id, const uint32_t memAddr, con
   return result;
 }
 
+/* filename = baseName + usddeckFilenameTag() + "00".
+ * Called again every time a new log file is opened, so the tag reflects the
+ * settings at that moment (e.g. the current ToF polling rate). */
+static void usdBuildFilename(void)
+{
+  char tag[20];
+  tag[0] = 0;
+  usddeckFilenameTag(tag, sizeof(tag));
+
+  usdLogConfig.filename[0] = 0;
+  strncat(usdLogConfig.filename, usdLogConfig.baseName, sizeof(usdLogConfig.filename) - 3);
+  size_t room = sizeof(usdLogConfig.filename) - 3 - strlen(usdLogConfig.filename);
+  strncat(usdLogConfig.filename, tag, room);
+
+  size_t l = strlen(usdLogConfig.filename);
+  usdLogConfig.filename[l] = '0';
+  usdLogConfig.filename[l+1] = '0';
+  usdLogConfig.filename[l+2] = 0;
+}
+
 static void usdWriteData(const void *data, size_t size)
 {
   UINT bytesWritten;
@@ -851,6 +942,9 @@ static void usdWriteTask(void* prm)
       xSemaphoreTake(logFileMutex, portMAX_DELAY);
       lastFileSize = 0;
 
+      /* rebuild the name with the current tag (counter restarts at 00) */
+      usdBuildFilename();
+
       /* look for existing files and use first not existent combination
        * of two chars */
       {
@@ -876,6 +970,7 @@ static void usdWriteTask(void* prm)
       if (f_open(&logFile, usdLogConfig.filename, FA_CREATE_ALWAYS | FA_WRITE)
           == FR_OK) {
 
+        logFileOpen = true;
         DEBUG_PRINT("Logging to: %s\n", usdLogConfig.filename);
 
         // iniatialize crc
@@ -1024,6 +1119,7 @@ static void usdWriteTask(void* prm)
 
         // close file
         f_close(&logFile);
+        logFileOpen = false;
 
         // Update file size for fast query
         FILINFO info;

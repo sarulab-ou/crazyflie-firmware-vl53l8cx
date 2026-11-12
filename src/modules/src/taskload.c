@@ -74,7 +74,10 @@ static taskEntry_t entries[] = {
   /* --- Deck drivers (flow / vl53l8cx / microSD) --- */
   { "FLOW",       FLOW_TASK_NAME,          0, 0, 0, false },  /* PMW3901 optical flow */
   { "ZRANGER2",   ZRANGER2_TASK_NAME,      0, 0, 0, false },  /* VL53L1x on flow deck */
-  { "VL53L8CX",   "vl53l8cx",              0, 0, 0, false },  /* multizone ToF deck */
+  /* ToF read loop (vl53l8cxGetTofTask in system.c, SPI + get_ranging_data).
+   * Task names are truncated to configMAX_TASK_NAME_LEN-1 = 9 chars, so the
+   * task is created with the short name "TOFGET" to be matchable here. */
+  { "VL53L8CX",   "TOFGET",                0, 0, 0, false },  /* multizone ToF read */
   { "USDLOG",     USDLOG_TASK_NAME,        0, 0, 0, false },  /* SD log sampler */
   { "USDWRITE",   USDWRITE_TASK_NAME,      0, 0, 0, false },  /* SD card writer */
   /* --- System / comms --- */
@@ -91,6 +94,9 @@ static taskEntry_t entries[] = {
   { "CRTP_SRV",   CRTP_SRV_TASK_NAME,      0, 0, 0, false },
   /* --- Idle (for reference / CPU headroom) --- */
   { "IDLE",       "IDLE",                  0, 0, 0, false },
+  /* --- Appended after IDLE so existing indices (memload.stackMinId) stay --- */
+  /* vl53l8cxTask in vl53l8cx_deck.c (currently only sleeps, 5Hz) */
+  { "VL53DECK",   "vl53l8cx",              0, 0, 0, false },
 };
 
 #define NUM_ENTRIES (sizeof(entries) / sizeof(entries[0]))
@@ -244,6 +250,7 @@ LOG_ADD(LOG_UINT32, WORKER,     &entries[19].deltaUs)
 LOG_ADD(LOG_UINT32, PLATFORM,   &entries[20].deltaUs)
 LOG_ADD(LOG_UINT32, CRTP_SRV,   &entries[21].deltaUs)
 LOG_ADD(LOG_UINT32, IDLE,       &entries[22].deltaUs)
+LOG_ADD(LOG_UINT32, VL53DECK,   &entries[23].deltaUs)
 LOG_GROUP_STOP(taskload)
 
 /**
@@ -293,6 +300,7 @@ LOG_ADD(LOG_UINT16, WORKER,     &entries[19].stackFreeB)
 LOG_ADD(LOG_UINT16, PLATFORM,   &entries[20].stackFreeB)
 LOG_ADD(LOG_UINT16, CRTP_SRV,   &entries[21].stackFreeB)
 LOG_ADD(LOG_UINT16, IDLE,       &entries[22].stackFreeB)
+LOG_ADD(LOG_UINT16, VL53DECK,   &entries[23].stackFreeB)
 LOG_GROUP_STOP(taskstack)
 
 PARAM_GROUP_START(taskload)

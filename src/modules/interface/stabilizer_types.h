@@ -323,6 +323,24 @@ typedef struct {
   float stdDev;
 } yawErrorMeasurement_t;
 
+/** Distance to a fixed vertical wall plane, measured from the body origin
+ *  (VL53L8CX multizone ToF + PCA/RANSAC plane fit, see tof_ekf.c).
+ *
+ *  The wall is the plane { q : nx*q.x + ny*q.y = offset } in the world frame
+ *  (n = horizontal unit normal pointing from the drone towards the wall), so the
+ *  predicted distance is  offset - (nx*X + ny*Y). It does not depend on the
+ *  attitude: the plane fit already returns the perpendicular distance from the
+ *  body origin. */
+typedef struct {
+  uint32_t timestamp;
+  float nx;          // World-frame unit normal of the wall (x component)
+  float ny;          // World-frame unit normal of the wall (y component)
+  float offset;      // Plane offset [m]: n . q for every point q on the wall
+  float distance;    // Measured perpendicular distance body origin -> wall [m]
+  float stdDev;      // Measurement standard deviation [m]
+  float maxInnovation; // Reject the update if |measured - predicted| exceeds this [m] (<=0: no gate)
+} tofWallMeasurement_t;
+
 /** Sweep angle measurement */
 typedef struct {
   uint32_t timestamp;

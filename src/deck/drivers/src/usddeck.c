@@ -455,20 +455,20 @@ static bool initSuccess = false;
 static void usdInit(DeckInfo *info)
 {
   ledClearAll();
-  led_debug(500,10, LED_BLUE_L);
+  // led_debug(500,10, LED_BLUE_L);
   if (!isInit) {
-    led_debug(500,10, LED_GREEN_R);
+    // led_debug(500,10, LED_GREEN_R);
     memoryRegisterHandler(&memDef);
 
     logFileMutex = xSemaphoreCreateMutex();
     logBufferMutex = xSemaphoreCreateMutex();
     shutdownMutex = xSemaphoreCreateBinary();
 
-    led_debug(500,10, LED_GREEN_L);
+    // led_debug(500,10, LED_GREEN_L);
     /* try to mount drives before creating the tasks */
     if (f_mount(&FatFs, "", 1) == FR_OK) {
-      DEBUG_PRINT("mount SD-Card [OK].\n");
-      led_debug(500,10, LED_GREEN_R);
+      // DEBUG_PRINT("mount SD-Card [OK].\n");
+      // led_debug(500,10, LED_GREEN_R);
       /* create usd-log task */
       xTaskCreate(usdLogTask, USDLOG_TASK_NAME,
                   USDLOG_TASK_STACKSIZE, NULL,

@@ -147,8 +147,11 @@ static float landCutoffM = 0.04f;   /* m */
  *   desired = yawDeg + bodyDeg
  * yawAlignSign is exposed so this can be flipped in flight if the rig
  * disagrees -- a wrong sign here diverges instead of converging. log73/log74
- * settled this empirically: -1 is correct (log73 flew +1 and diverged from
- * 5 to 20 deg; log74 flew -1 and held a median 5.1 deg).
+ * settled this empirically at -1 (log73 flew +1 and diverged from 5 to 20 deg;
+ * log74 flew -1 and held a median 5.1 deg), but those flights used the old
+ * sensor mounting table in tof_odometry.c, which was the left/right mirror of
+ * the hardware and so flipped the sign of bodyDeg. With the table fixed to
+ * docs/sensors_position.pdf the derivation above holds and +1 is correct.
  *
  * The setpoint is driven by a PROPORTIONAL law on the MEASURED WALL
  * MISALIGNMENT -- wallYaw itself, not the setpoint residual:
@@ -176,7 +179,7 @@ static float landCutoffM = 0.04f;   /* m */
  *
  * Only APP_HOVER aligns; takeoff and landing keep holding holdYawDeg. */
 static uint8_t yawAlignEnable = 0;
-static float yawAlignSign     = -1.0f;
+static float yawAlignSign     = 1.0f;
 static float yawRateMaxDps    = 9.0f;   /* deg/s, hard cap on the correction rate */
 static float yawKp            = 0.2f;   /* 1/s, correction rate per deg of error */
 static float yawDeadbandDeg   = 5.0f;   /* deg, below this the setpoint is frozen */

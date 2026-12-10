@@ -32,13 +32,24 @@ static deckPin_t CS2;
 
 // This function is called once at startup
 // It initializes the SPI and the GPIOs
+
+# define useCF_bl_2 1 // when 1, the CF_BL2 is used to control the SPI bus, otherwise the CF_BL1 is used. 
+
+
 void init_IO()
 {
     // Spi.format(8, 3);
     // Spi.frequency(2500000);
-    CS0 = DECK_GPIO_TX1;
-    CS1 = DECK_GPIO_IO1;
-    CS2 = DECK_GPIO_IO2;
+    if (useCF_bl_2 == 0)
+    {
+        CS0 = DECK_GPIO_TX1;
+        CS1 = DECK_GPIO_IO1;
+        CS2 = DECK_GPIO_IO2;
+    }else{
+        CS0 = DECK_GPIO_IO1;
+        CS1 = DECK_GPIO_TX2;
+        CS2 = DECK_GPIO_IO2;
+    }
     pinMode(CS0, OUTPUT);
     pinMode(CS1, OUTPUT);
     pinMode(CS2, INPUT);

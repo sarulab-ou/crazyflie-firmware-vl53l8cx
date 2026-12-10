@@ -201,7 +201,7 @@ int Ranging_Basic_init(uint16_t DevAddr, VL53L8CX_Configuration* Dev)
         led_debug(3000, 6, LED_BLUE_L);
         return 0;
     }else{
-        led_debug(100, (DevAddr+1) * 10, LED_GREEN_L);
+        // led_debug(100, (DevAddr+1) * 10, LED_GREEN_L);
         return 1;
     }
 }

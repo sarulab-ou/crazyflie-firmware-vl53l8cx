@@ -91,6 +91,7 @@
 #include "mm_flow.h"
 #include "mm_tof.h"
 #include "mm_yaw_error.h"
+#include "mm_tof_wall.h"
 #include "mm_sweep_angles.h"
 
 #include "mm_tdoa_robust.h"
@@ -343,6 +344,9 @@ static void updateQueuedMeasurements(const uint32_t nowMs, const bool quadIsFlyi
         break;
       case MeasurementTypeYawError:
         kalmanCoreUpdateWithYawError(&coreData, &m.data.yawError);
+        break;
+      case MeasurementTypeTofWall:
+        kalmanCoreUpdateWithTofWall(&coreData, &m.data.tofWall);
         break;
       case MeasurementTypeSweepAngle:
         kalmanCoreUpdateWithSweepAngles(&coreData, &m.data.sweepAngle, nowMs, &sweepOutlierFilterState);

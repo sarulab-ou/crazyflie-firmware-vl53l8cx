@@ -1,0 +1,72 @@
+1     # version
+8192   # buffer size in bytes
+log   # file name
+0     # enable on startup (0/1)
+on:fixedFrequency
+50     # frequency
+1     # mode (0: disabled, 1: synchronous stabilizer, 2: asynchronous)
+samp3dRng.s0
+samp3dRng.s1
+samp3dRng.s2
+samp3dRng.s3
+samp3dRng.s4
+samp3dRng.s5
+samp3dRng.s6
+samp3dRng.s7
+samp3dRng.s8
+vl53l8cx.s0
+vl53l8cx.s1
+vl53l8cx.s2
+vl53l8cx.s3
+vl53l8cx.s4
+vl53l8cx.s5
+vl53l8cx.s6
+vl53l8cx.s7
+vl53l8cx.s8
+samp3dPl.src
+samp3dPl.ok
+samp3dPl.nFit
+samp3dPl.calcUs
+samp3dPl.pl0
+samp3dPl.pl1
+samp3dPl.pl2
+samp3dPl.pl5
+samp3dPl.pl6
+samp3dPl.pl7
+range.zrange
+samp3d.wallMode
+samp3d.cornerMode
+on:pose
+stateEstimate.x
+stateEstimate.y
+stateEstimate.z
+stabilizer.roll
+stabilizer.pitch
+stabilizer.yaw
+samp3d.state
+samp3d.vxCmd
+samp3d.vyCmd
+samp3d.floorM
+samp3d.rUp
+samp3d.hdir
+samp3d.yawCmd
+samp3d.turnTarget
+samp3d.sensorSet
+samp3d.zStep
+samp3d.envCheck
+samp3d.zMaxHit
+stabilizer.thrust
+on:flow
+motion.motion
+motion.squal
+motion.deltaX
+motion.deltaY
+motion.shutter
+motion.outlierCount
+stateEstimate.vx
+stateEstimate.vy
+acc.x
+acc.y
+acc.z
+pm.vbat
+samp3d.wallPsi

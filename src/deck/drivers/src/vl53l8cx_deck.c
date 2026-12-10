@@ -15,6 +15,7 @@
 #include "task.h"
 #include "tof_odometry.h"
 #include "tof_wall_angle.h"
+#include "tof_ekf.h"
 #include "vl53l8cx_api.h"
 /* Deck SPI and GPIO APIs */
 #include "deck_constants.h"
@@ -71,6 +72,8 @@ static void vl53l8cxTask(void* arg)
      * オドメトリとは独立で、結果は log グループ "tofwall" と
      * tofWallAngleGetBodyDeg() から参照できる。 */
     tofWallAngleInit();
+    /* 平面推定の結果を EKF に入れる (既定は無効。tofekf.wallEn / yawEn)。 */
+    tofEkfInit();
 #endif
     uint32_t lastSeq = vl53l8cxFrameSeq;
 
@@ -83,6 +86,7 @@ static void vl53l8cxTask(void* arg)
             tofOdometryUpdate();
 #if TOF_WALL_ANGLE_ENABLED
             tofWallAngleUpdate();
+            tofEkfUpdate();
 #endif
         }
         vTaskDelay(pdMS_TO_TICKS(50)); // poll at 20Hz, ranging arrives at 5Hz

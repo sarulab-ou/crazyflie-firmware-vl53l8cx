@@ -340,7 +340,7 @@ void tofWallAngleUpdate(void)
         nPlanes++;
 
         /* そのセンサーの光軸から見たずれ。取り付け yaw を差し引くので、
-         * sensor0 (-22.5) / sensor2 (+22.5) も sensor1/5/6/7 と同じ意味
+         * sensor0 (+22.5) / sensor2 (-22.5) も sensor1/5/6/7 と同じ意味
          * 「そのセンサーが壁と正対していれば 0」になる。 */
         s_res.sensorAzimuthDeg[si] = az[si];
         s_res.sensorDeg[si] = wrap180(az[si] - tofOdometryGetMountYawDeg(si));
@@ -470,11 +470,11 @@ LOG_ADD(LOG_UINT8, usedMask, &s_logUsedMask)
 LOG_ADD(LOG_UINT8, conflict, &s_res.frontConflict)
 /** @brief 処理したフレーム数 */
 LOG_ADD(LOG_UINT32, seq, &s_logSeq)
-/** @brief sensor0 の光軸と壁法線のずれ [deg] (取り付け -22.5 度を差し引き済み) */
+/** @brief sensor0 の光軸と壁法線のずれ [deg] (取り付け +22.5 度を差し引き済み) */
 LOG_ADD(LOG_FLOAT, a0, &s_logSensorDeg[0])
 /** @brief sensor1 の光軸と壁法線のずれ [deg] */
 LOG_ADD(LOG_FLOAT, a1, &s_logSensorDeg[1])
-/** @brief sensor2 の光軸と壁法線のずれ [deg] (取り付け +22.5 度を差し引き済み) */
+/** @brief sensor2 の光軸と壁法線のずれ [deg] (取り付け -22.5 度を差し引き済み) */
 LOG_ADD(LOG_FLOAT, a2, &s_logSensorDeg[2])
 /** @brief sensor5 の光軸と壁法線のずれ [deg] */
 LOG_ADD(LOG_FLOAT, a5, &s_logSensorDeg[3])

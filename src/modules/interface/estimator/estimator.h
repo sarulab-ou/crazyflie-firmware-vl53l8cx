@@ -56,6 +56,7 @@ typedef enum {
   MeasurementTypeGyroscope,
   MeasurementTypeAcceleration,
   MeasurementTypeBarometer,
+  MeasurementTypeTofWall,
 } MeasurementType;
 
 typedef struct
@@ -75,6 +76,7 @@ typedef struct
     gyroscopeMeasurement_t gyroscope;
     accelerationMeasurement_t acceleration;
     barometerMeasurement_t barometer;
+    tofWallMeasurement_t tofWall;
   } data;
 } measurement_t;
 
@@ -142,6 +144,14 @@ static inline void estimatorEnqueueFlow(const flowMeasurement_t *flow)
   measurement_t m;
   m.type = MeasurementTypeFlow;
   m.data.flow = *flow;
+  estimatorEnqueue(&m);
+}
+
+static inline void estimatorEnqueueTofWall(const tofWallMeasurement_t *tofWall)
+{
+  measurement_t m;
+  m.type = MeasurementTypeTofWall;
+  m.data.tofWall = *tofWall;
   estimatorEnqueue(&m);
 }
 

@@ -54,33 +54,44 @@
  */
 static const uint8_t TOFODO_SENSORS[TOFODO_NUM_SENSORS] = {0, 1, 2, 5, 6, 7};
 
-/* センサー取り付け (docs/vl53l8cx-position.md, 位置[mm] / yaw-pitch-roll[deg])。
- * 添字は物理センサー番号。実際に使うのは TOFODO_SENSORS[] に挙げたものだけ。 */
+/* センサー取り付け (docs/vl53l8cx-position.md = docs/sensors_position.pdf)。
+ * 添字は物理センサー番号。実際に使うのは TOFODO_SENSORS[] に挙げたものだけ。
+ *
+ * 座標系は Bitcraze の機体座標系 (x: 前, y: 左, z: 上, 右手系)。角度は
+ * Bitcraze の Euler 角の定義に従う:
+ *   yaw   正 = 光軸が左 (+y) を向く
+ *   pitch 正 = 光軸が上 (+z) を向く  (stabilizer.pitch と同じ。y 軸まわりの
+ *              右手回転とは符号が逆なので、rotYpr() には -pitch を渡す)
+ *
+ * 旧テーブルは 0/2/5/6 の y と yaw の符号が逆 (左右の鏡像) で、ゾーン列の
+ * 向きも逆にすることで鏡像のまま辻褄が合っていた。距離は鏡像でも変わらないが、
+ * 法線の方位・回転・y 方向の移動量の符号が Bitcraze の座標系と逆になっていた。 */
 static const float SENSOR_MOUNT_T[VL53L8CX_MAX_SENSORS][3] = {
-    {56.6f, -9.5f, 0.0f},   /* 0 */
-    {59.2f, 0.0f, 0.0f},    /* 1 */
-    {56.6f, 9.5f, 0.0f},    /* 2 */
-    {56.6f, 0.0f, 9.5f},    /* 3 */
-    {56.6f, 0.0f, -9.5f},   /* 4 */
-    {0.0f, -21.7f, 0.0f},   /* 5 */
-    {0.0f, 21.7f, 0.0f},    /* 6 */
-    {-59.2f, 0.0f, 0.0f},   /* 7 */
-    {-2.0f, 0.0f, 4.2f},    /* 8 */
-    {28.5f, 0.0f, -4.2f},   /* 9 */
-    {-37.5f, 0.0f, -4.2f},  /* 10 */
+    {56.6f, 9.5f, 0.0f},    /* 0  前方左 */
+    {59.2f, 0.0f, 0.0f},    /* 1  前 */
+    {56.6f, -9.5f, 0.0f},   /* 2  前方右 */
+    {56.6f, 0.0f, 9.5f},    /* 3  前方上 */
+    {56.6f, 0.0f, -9.5f},   /* 4  前方下 */
+    {0.0f, 21.7f, 0.0f},    /* 5  左 */
+    {0.0f, -21.7f, 0.0f},   /* 6  右 */
+    {-59.2f, 0.0f, 0.0f},   /* 7  後 */
+    {-2.0f, 0.0f, 4.2f},    /* 8  上 */
+    {28.5f, 0.0f, -4.2f},   /* 9  下 */
+    {-37.5f, 0.0f, -4.2f},  /* 10 下 */
 };
+/* {yaw, pitch, roll} [deg] (Bitcraze の Euler 角。pitch 正 = 上向き) */
 static const float SENSOR_MOUNT_YPR[VL53L8CX_MAX_SENSORS][3] = {
-    {-22.5f, 0.0f, 0.0f},   /* 0 */
+    {22.5f, 0.0f, 0.0f},    /* 0 */
     {0.0f, 0.0f, 0.0f},     /* 1 */
-    {22.5f, 0.0f, 0.0f},    /* 2 */
+    {-22.5f, 0.0f, 0.0f},   /* 2 */
     {0.0f, 22.5f, 0.0f},    /* 3 */
     {0.0f, -22.5f, 0.0f},   /* 4 */
-    {-90.0f, 0.0f, 0.0f},   /* 5 */
-    {90.0f, 0.0f, 0.0f},    /* 6 */
+    {90.0f, 0.0f, 0.0f},    /* 5 */
+    {-90.0f, 0.0f, 0.0f},   /* 6 */
     {180.0f, 0.0f, 0.0f},   /* 7 */
-    {0.0f, -90.0f, 0.0f},   /* 8 */
-    {0.0f, 90.0f, 0.0f},    /* 9 */
-    {0.0f, 90.0f, 0.0f},    /* 10 */
+    {0.0f, 90.0f, 0.0f},    /* 8 */
+    {0.0f, -90.0f, 0.0f},   /* 9 */
+    {0.0f, -90.0f, 0.0f},   /* 10 */
 };
 
 typedef struct
@@ -139,6 +150,11 @@ static float s_logRotErrDeg = NANF;  /* 合成後 ΔR とジャイロの回転�
 static uint8_t s_logRotSrc = TOFODO_ROT_NONE;
 static uint32_t s_logSeq = 0;   /* 処理したフレーム数 */
 static uint32_t s_logCalcUs = 0;/* 1フレームの計算時間 [us] */
+
+/* EKF の yaw 観測 (tof_ekf.c) に渡す、最新フレームの yaw 増分。
+ * Kabsch が rank>=2 で解け、かつジャイロ整合チェックを通ったフレームだけ
+ * valid (= usd/tof_ekf_fusion.py の rot_src==1)。 */
+static tofOdometryYawDelta_t s_yawDelta;
 
 /* 推定を止めたいときのパラメータ。
  *
@@ -250,7 +266,9 @@ static bool vec3Normalize(float v[3])
     return true;
 }
 
-/* Z-Y-X (yaw→pitch→roll) 順の回転行列。 */
+/* Z-Y-X (yaw→pitch→roll) 順の回転行列。各軸まわりの右手回転なので、ここでの
+ * pitch は「機首下げが正」。Bitcraze の Euler 角 (stabilizer.pitch, 取り付け
+ * テーブル) を渡すときは pitch の符号を反転すること。 */
 static void rotYpr(float yawDeg, float pitchDeg, float rollDeg, float R[3][3])
 {
     float y = yawDeg * DEG2RAD, p = pitchDeg * DEG2RAD, r = rollDeg * DEG2RAD;
@@ -269,7 +287,8 @@ static void rotYpr(float yawDeg, float pitchDeg, float rollDeg, float R[3][3])
     R[2][2] = cp * cr;
 }
 
-/* 回転行列 → (yaw, pitch, roll) [deg] (Z-Y-X)。 */
+/* 回転行列 → (yaw, pitch, roll) [deg] (Z-Y-X)。pitch は rotYpr() と同じく
+ * 「機首下げが正」。log に出すときは toBitcrazeYpr() で符号を直す。 */
 static void rotToYpr(const float R[3][3], float ypr[3])
 {
     float s = -R[2][0];
@@ -289,6 +308,12 @@ static void rotToYpr(const float R[3][3], float ypr[3])
     ypr[0] = yaw * RAD2DEG;
     ypr[1] = pitch * RAD2DEG;
     ypr[2] = roll * RAD2DEG;
+}
+
+/* rotToYpr() の結果を Bitcraze の Euler 角 (pitch 正 = 機首上げ) に直す。 */
+static void toBitcrazeYpr(float ypr[3])
+{
+    ypr[1] = -ypr[1];
 }
 
 /* Gram-Schmidt で回転行列の直交性を回復する (累積積の数値ドリフト対策)。 */
@@ -419,7 +444,9 @@ static bool readAttitude(float R[3][3])
     {
         return false;
     }
-    /* stabilizer の roll/pitch は deg、yaw も deg。ToF 側と同じ Z-Y-X。 */
+    /* stabilizer の roll/pitch は deg、yaw も deg。ToF 側と同じ Z-Y-X。
+     * stabilizer.pitch は機首上げが正 (kalman_core.c で符号反転して公開して
+     * いる) ので、右手回転の rotYpr() には符号を戻して渡す。 */
     float roll = logGetFloat(s_idRoll);
     float pitch = logGetFloat(s_idPitch);
     float yaw = logGetFloat(s_idYaw);
@@ -427,7 +454,7 @@ static bool readAttitude(float R[3][3])
     {
         return false;
     }
-    rotYpr(yaw, pitch, roll, R);
+    rotYpr(yaw, -pitch, roll, R);
     return true;
 }
 
@@ -844,6 +871,22 @@ float tofOdometryGetMountYawDeg(int si)
     return SENSOR_MOUNT_YPR[TOFODO_SENSORS[si]][0];
 }
 
+bool tofOdometryGetYawDelta(tofOdometryYawDelta_t *out)
+{
+    *out = s_yawDelta;
+    return s_yawDelta.valid;
+}
+
+void tofOdometrySetEnable(bool enable)
+{
+    s_enable = enable ? 1 : 0;
+}
+
+bool tofOdometryIsEnabled(void)
+{
+    return s_enable != 0;
+}
+
 /**
  * si 番目のセンサーの最新測距から PCA+RANSAC で平面を1枚抽出する。
  *
@@ -898,22 +941,29 @@ bool tofOdometryFitSensorPlane(int si, float n[3], float *d, float *planarity)
 void tofOdometryInit(void)
 {
     /* 各ゾーン中心方向の単位ベクトル (センサー座標系) を取り付け回転でボディ系へ。
-     * zone i → row = i/4, col = i%4。depth_map.py と同じく上下左右を反転して
-     * 物理的な向き (row↑ = 上, col↑ = 左) に直してから角度を割り当てる。 */
+     * zone i → row = i/4, col = i%4。
+     *   行: 上下を反転する (row が小さいほど上)。
+     *   列: 反転しない (col が大きいほど左)。
+     * 列の向きは、取り付けテーブルを docs/sensors_position.pdf (Bitcraze 座標系)
+     * に合わせたときに整合する側。旧実装は列を反転し、テーブルも左右を鏡像に
+     * していたため、両者の誤りが打ち消し合って距離だけは正しく出ていた。
+     * 行の向きは pitch 0 のセンサー (TOFODO_SENSORS) では結果にほぼ効かないため、
+     * 実機ログでは未検証。sensor3/4/8/9/10 を使うときは確認すること。 */
     const float step = (FOV_DEG * DEG2RAD) / (float)GRID;
 
     for (int si = 0; si < TOFODO_NUM_SENSORS; si++)
     {
         uint8_t sensor = TOFODO_SENSORS[si];
         float Rm[3][3];
-        rotYpr(SENSOR_MOUNT_YPR[sensor][0], SENSOR_MOUNT_YPR[sensor][1],
+        /* テーブルの pitch は Bitcraze の Euler 角 (上向きが正) なので符号を反転 */
+        rotYpr(SENSOR_MOUNT_YPR[sensor][0], -SENSOR_MOUNT_YPR[sensor][1],
                SENSOR_MOUNT_YPR[sensor][2], Rm);
 
         for (int i = 0; i < NZONE; i++)
         {
             int row = i / GRID, col = i % GRID;
             float r = (float)((GRID - 1) - row); /* 反転後の行 (大きいほど上) */
-            float c = (float)((GRID - 1) - col); /* 反転後の列 (大きいほど左) */
+            float c = (float)col;                /* 列 (大きいほど左) */
             float az = (c - (GRID - 1) / 2.0f) * step;
             float el = (r - (GRID - 1) / 2.0f) * step;
 
@@ -1027,7 +1077,9 @@ void tofOdometryUpdate(void)
     /* センサー11個分あるのでこれらもタスクスタックではなく static に置く。 */
     static float Nprev[TOFODO_NUM_SENSORS][3], Ncurr[TOFODO_NUM_SENSORS][3];
     static float wgt[TOFODO_NUM_SENSORS], dd[TOFODO_NUM_SENSORS];
+    static int pairSi[TOFODO_NUM_SENSORS];
     int M = 0;
+    s_yawDelta.valid = false;
 
     int nGated = 0;
     float maxGate = 0.0f;
@@ -1070,6 +1122,7 @@ void tofOdometryUpdate(void)
             }
         }
 
+        pairSi[M] = si;
         memcpy(Nprev[M], s_prevPlane[si].n, sizeof(Nprev[M]));
         memcpy(Ncurr[M], curr[si].n, sizeof(Ncurr[M]));
         /* 重み: 平面性が良いほど (λ3 が小さいほど) 大きい */
@@ -1146,6 +1199,36 @@ void tofOdometryUpdate(void)
             }
         }
 
+        /* --- EKF 用の yaw 増分 ---
+         * 法線が2方向以上そろい (rank>=2)、ジャイロ整合も通った幾何学だけの
+         * ΔR のときだけ出す。比較相手は「同じ区間の姿勢推定の変化」で、
+         * 重みが最大の対応 (= 最も平面性の良いセンサー) の前回測距時の姿勢を
+         * 起点にする (全センサーが同じスイープで更新されていれば dRgyro と同じ)。 */
+        if (rotSrc == TOFODO_ROT_TOF && rankR >= 2 && attOk)
+        {
+            int kBest = 0;
+            for (int k = 1; k < M; k++)
+            {
+                if (wgt[k] > wgt[kBest])
+                {
+                    kBest = k;
+                }
+            }
+            int siRef = pairSi[kBest];
+            if (s_prevAttOk[siRef])
+            {
+                float dRref[3][3], yprTof[3], yprRef[3];
+                mat3MulTransA(s_prevAtt[siRef], attNow, dRref); /* R_prev^T R_now */
+                rotToYpr(dRb, yprTof);
+                rotToYpr(dRref, yprRef);
+                s_yawDelta.tofDeg = yprTof[0];
+                s_yawDelta.refDeg = yprRef[0];
+                s_yawDelta.nPairs = (uint8_t)M;
+                s_yawDelta.seq = s_logSeq + 1;
+                s_yawDelta.valid = true;
+            }
+        }
+
         /* --- 3.3 移動量 Δt (平面までの垂直距離は原点まわりの回転で不変) --- */
         float dt[3];
         int rankT = solveTranslation(Nprev, dd, wgt, M, dt);
@@ -1182,6 +1265,7 @@ void tofOdometryUpdate(void)
     if (haveRot)
     {
         rotToYpr(dRb, s_logDypr);
+        toBitcrazeYpr(s_logDypr);
         /* world_R_body(curr) = world_R_body(prev) * body_prev_R_body_curr
          * ボディ系の増分なので右から掛ける。s_Rcum は機体の姿勢そのものになる。 */
         mat3Mul(s_Rcum, dRb, s_Rcum);
@@ -1197,6 +1281,7 @@ void tofOdometryUpdate(void)
 
     s_logRotSrc = rotSrc;
     rotToYpr(s_Rcum, s_logYpr);
+    toBitcrazeYpr(s_logYpr);
     memcpy(s_logPos, s_pcum, sizeof(s_pcum));
 
     /* フレーム単位のジャイロ差分の基準時刻を今回に進める。 */
@@ -1271,7 +1356,7 @@ LOG_ADD(LOG_FLOAT, az6, &s_logAzimuth[4])
 LOG_ADD(LOG_FLOAT, az7, &s_logAzimuth[5])
 /** @brief 機体のフレーム間回転量 Δyaw [deg/frame] (ジャイロと同じ向き) */
 LOG_ADD(LOG_FLOAT, dyaw, &s_logDypr[0])
-/** @brief 機体のフレーム間回転量 Δpitch [deg/frame] (ジャイロと同じ向き) */
+/** @brief 機体のフレーム間回転量 Δpitch [deg/frame] (stabilizer.pitch と同じ向き。機首上げが正) */
 LOG_ADD(LOG_FLOAT, dpitch, &s_logDypr[1])
 /** @brief 機体のフレーム間回転量 Δroll [deg/frame] (ジャイロと同じ向き) */
 LOG_ADD(LOG_FLOAT, droll, &s_logDypr[2])
@@ -1283,7 +1368,7 @@ LOG_ADD(LOG_FLOAT, dy, &s_logDt[1])
 LOG_ADD(LOG_FLOAT, dz, &s_logDt[2])
 /** @brief 機体の累積回転 yaw [deg] (ジャイロ積分と直接比較できる) */
 LOG_ADD(LOG_FLOAT, yaw, &s_logYpr[0])
-/** @brief 機体の累積回転 pitch [deg] (ジャイロ積分と直接比較できる) */
+/** @brief 機体の累積回転 pitch [deg] (stabilizer.pitch と同じ向き。機首上げが正) */
 LOG_ADD(LOG_FLOAT, pitch, &s_logYpr[1])
 /** @brief 機体の累積回転 roll [deg] (ジャイロ積分と直接比較できる) */
 LOG_ADD(LOG_FLOAT, roll, &s_logYpr[2])

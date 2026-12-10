@@ -41,3 +41,22 @@ float tofOdometryGetMountYawDeg(int si);
 
 /** si 番目のセンサーの最新測距から平面を1枚抽出する。取れたら true。 */
 bool tofOdometryFitSensorPlane(int si, float n[3], float *d, float *planarity);
+
+/* --- EKF への yaw 観測 (tof_ekf.c) から使う公開ヘルパー --- */
+
+/** 最新フレームで求めた yaw 増分。 */
+typedef struct
+{
+    bool valid;      /**< Kabsch が rank>=2 で解け、ジャイロ整合も通ったフレームか */
+    float tofDeg;    /**< ToF (法線の Kabsch) が示す機体の yaw 増分 [deg] (左回り正) */
+    float refDeg;    /**< 同じ区間の姿勢推定 (stabilizer.*) の yaw 増分 [deg] */
+    uint8_t nPairs;  /**< Kabsch に使った法線ペア数 */
+    uint32_t seq;    /**< そのフレームの番号 (同じフレームの二重使用を防ぐ) */
+} tofOdometryYawDelta_t;
+
+/** 最新フレームの yaw 増分をコピーする。そのフレームで有効なら true。 */
+bool tofOdometryGetYawDelta(tofOdometryYawDelta_t *out);
+
+/** オドメトリの有効/無効 (param tofodo.enable と同じ)。 */
+void tofOdometrySetEnable(bool enable);
+bool tofOdometryIsEnabled(void);

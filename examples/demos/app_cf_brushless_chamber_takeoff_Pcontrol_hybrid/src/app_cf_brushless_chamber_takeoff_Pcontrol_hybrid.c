@@ -219,13 +219,15 @@ static float landCutoffM = 0.04f;   /* m */
  *   yawCmdDeg += rate * dt
  *
  * With yawKp = 0.2 /s that gives 25 deg -> 5 deg/s, 20 -> 4, 15 -> 3, and
- * while |wallYaw| < yawDeadbandDeg the heading is FROZEN. yawAlignSign = -1
- * was settled empirically on log73/log74.
+ * while |wallYaw| < yawDeadbandDeg the heading is FROZEN. yawAlignSign = +1
+ * (log73/log74 settled -1 empirically, but that only compensated the mirrored
+ * sensor mounting table in tof_odometry.c; with the table fixed to
+ * docs/sensors_position.pdf the theoretical sign +1 applies).
  *
  * HOVER ONLY -- the takeoff ramp keeps holding holdYawDeg, so the yaw axis is
  * not being moved while the height is still ramping. */
 static uint8_t yawAlignEnable = 1;
-static float yawAlignSign     = -1.0f;
+static float yawAlignSign     = 1.0f;
 static float yawRateMaxDps    = 9.0f;   /* deg/s, hard cap on the correction rate */
 static float yawKp            = 0.2f;   /* 1/s, correction rate per deg of error */
 static float yawDeadbandDeg   = 5.0f;   /* deg, below this the setpoint is frozen */

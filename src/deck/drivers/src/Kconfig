@@ -538,3 +538,81 @@ config DECK_VL53L8CX11
     default y
     help
         Enables the custom VL53L8CX deck driver and its parameter/log groups.
+
+if DECK_VL53L8CX11
+
+choice
+    prompt "VL53L8CX resolution"
+    default VL53L8CX_MODE_8X8
+    help
+        Zone layout used by every enabled sensor. Each mode has its own
+        sensor selection and ranging frequency below, so switching the mode
+        does not require re-entering the other settings.
+
+config VL53L8CX_MODE_8X8
+    bool "8x8 (64 zones, max 15 Hz)"
+
+config VL53L8CX_MODE_4X4
+    bool "4x4 (16 zones, max 60 Hz)"
+
+endchoice
+
+config VL53L8CX_8X8_SENSOR_MASK
+    hex "Sensors used in 8x8 mode (bit N = sensor sN)"
+    depends on VL53L8CX_MODE_8X8
+    range 0x001 0x1FF
+    default 0x0E7
+    help
+        Bitmask of the sensors (s0..s8) that are initialised and ranged in
+        8x8 mode. Disabled sensors are neither initialised nor read; their
+        vl53l8cx.sN / vl53l8cx_sN.dK logs stay 0.
+        Default 0x0E7 = s0, s1, s2, s5, s6, s7.
+
+config VL53L8CX_8X8_FREQ_HZ
+    int "Ranging frequency in 8x8 mode [Hz]"
+    depends on VL53L8CX_MODE_8X8
+    range 1 15
+    default 15
+    help
+        Ranging frequency inside the sensor.
+
+config VL53L8CX_8X8_READ_HZ
+    int "SPI read rate in 8x8 mode [Hz]"
+    depends on VL53L8CX_MODE_8X8
+    range 1 30
+    default 30
+    help
+        How often the ranging task polls the sensors over SPI and copies
+        the newest frame (vl53l8cx.sN, vl53l8cx_sN.dK, tof64sN events).
+        Lower than the ranging frequency = intermediate frames are skipped.
+
+config VL53L8CX_4X4_SENSOR_MASK
+    hex "Sensors used in 4x4 mode (bit N = sensor sN)"
+    depends on VL53L8CX_MODE_4X4
+    range 0x001 0x1FF
+    default 0x1FF
+    help
+        Bitmask of the sensors (s0..s8) that are initialised and ranged in
+        4x4 mode. Default 0x1FF = all nine sensors.
+        In 4x4 mode zones 0..15 of vl53l8cx_sN.dK are filled
+        (index = row * 4 + col); d16..d63 stay 0.
+
+config VL53L8CX_4X4_FREQ_HZ
+    int "Ranging frequency in 4x4 mode [Hz]"
+    depends on VL53L8CX_MODE_4X4
+    range 1 60
+    default 30
+    help
+        Ranging frequency inside the sensor.
+
+config VL53L8CX_4X4_READ_HZ
+    int "SPI read rate in 4x4 mode [Hz]"
+    depends on VL53L8CX_MODE_4X4
+    range 1 120
+    default 60
+    help
+        How often the ranging task polls the sensors over SPI and copies
+        the newest frame. Lower than the ranging frequency = intermediate
+        frames are skipped.
+
+endif

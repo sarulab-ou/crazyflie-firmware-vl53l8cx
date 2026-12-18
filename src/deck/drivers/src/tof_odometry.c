@@ -624,7 +624,10 @@ static bool fitPlaneRansac(const float P[NZONE][3], int N, Plane *out)
     return true;
 }
 
-/** 1センサー16ゾーンの距離 → ボディ座標系の点群 (有効点のみ)。戻り値は点数。 */
+/** 1センサー16ゾーンの距離 → ボディ座標系の点群 (有効点のみ)。戻り値は点数。
+ * NOTE: センサーは現在 8x8 (64 ゾーン) で動作しており、vl53l8cxToFDist[][] は
+ * 64 要素 (row*8+col)。この関数は 4x4 前提のままなので、8x8 対応するまで
+ * tof_odometry / tof_wall_angle は vl53l8cx_deck.c で呼び出しを止めている。 */
 static int pointsBody(int si, float P[NZONE][3])
 {
     uint8_t sensor = TOFODO_SENSORS[si];

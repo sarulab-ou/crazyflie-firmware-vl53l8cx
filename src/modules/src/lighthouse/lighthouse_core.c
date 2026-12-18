@@ -63,6 +63,8 @@
 #include "static_mem.h"
 
 #include "lighthouse_transmit.h"
+#include "lighthouse_geometry.h"
+#include "eventtrigger.h"
 
 static const uint32_t MAX_WAIT_TIME_FOR_HEALTH_MS = 4000;
 
@@ -143,6 +145,32 @@ static uint8_t lhBsUpdCount[CONFIG_DECK_LIGHTHOUSE_MAX_N_BS];
 static uint8_t lhBsSensorMask[CONFIG_DECK_LIGHTHOUSE_MAX_N_BS];
 // Number of base stations that angles are received from
 static uint8_t lhNumBsReceived;
+
+// ---- Per-update snapshot for the microSD card (event "lhBs", log group lhSnap) ----
+// One record per base station update, taken before anything is pushed to the estimator:
+//   raw<s>x/y  : the angles the estimator (method 1) receives for sensor s. For V2 these are the
+//                uncalibrated V2 angles (the calibration is applied inside the EKF measurement model),
+//                for V1 the uncalibrated V1 angles.
+//   cor<s>x/y  : the same angles corrected with the calibration data, V1 style (V2 converted).
+//   x, y, z    : Lighthouse-only position (crossing beams of this base station and the freshest
+//                other base station with all four sensors, not older than lighthouse.pairMs).
+//                Computed for logging only, never pushed to the estimator. posOk = 1 when valid,
+//                pair = the other base station, delta = mean ray distance [m].
+// The record's timestamp is the time of the update.
+EVENTTRIGGER(lhBs)
+static uint8_t lhSnapBs;
+static uint8_t lhSnapMask;
+static uint8_t lhSnapPosOk;
+static uint8_t lhSnapPair = 0xFF;
+static float lhSnapRaw[PULSE_PROCESSOR_N_SENSORS][2];
+static float lhSnapCor[PULSE_PROCESSOR_N_SENSORS][2];
+static float lhSnapPos[3];
+static float lhSnapDelta;
+static uint16_t lhPairMaxMs = 25;
+
+static float lhPairCache[CONFIG_DECK_LIGHTHOUSE_MAX_N_BS][PULSE_PROCESSOR_N_SENSORS][2];
+static uint32_t lhPairCacheMs[CONFIG_DECK_LIGHTHOUSE_MAX_N_BS];
+static bool lhPairCacheValid[CONFIG_DECK_LIGHTHOUSE_MAX_N_BS];
 
 static lighthouseBaseStationType_t systemType = lighthouseBsTypeV2;
 static lighthouseBaseStationType_t previousSystemType = lighthouseBsTypeV2;
@@ -419,6 +447,83 @@ static void updateAngleLogInfo(const pulseProcessorResult_t* angles, const int b
   lhBsUpdCount[baseStation]++;
 }
 
+// Fill the lhSnap log variables for this update and fire the "lhBs" event. Must be called after
+// the calibration / V1 conversion and before the validCount is reset by pulseProcessorProcessed().
+static void updateAngleSnapshot(const pulseProcessor_t *appState, const pulseProcessorResult_t* angles, const int baseStation, const uint32_t now_ms) {
+  const bool isV2 = (lighthouseBsTypeV2 == angles->measurementType);
+  uint8_t mask = 0;
+  for (int sensor = 0; sensor < PULSE_PROCESSOR_N_SENSORS; sensor++) {
+    const pulseProcessorSensorMeasurement_t* m1 = &angles->baseStationMeasurementsLh1[baseStation].sensorMeasurements[sensor];
+    const pulseProcessorSensorMeasurement_t* raw = isV2 ?
+      &angles->baseStationMeasurementsLh2[baseStation].sensorMeasurements[sensor] : m1;
+    const bool valid = (PULSE_PROCESSOR_N_SWEEPS == m1->validCount);
+    if (valid) {
+      mask |= (1 << sensor);
+    }
+    lhSnapRaw[sensor][0] = valid ? raw->angles[0] : 0.0f;
+    lhSnapRaw[sensor][1] = valid ? raw->angles[1] : 0.0f;
+    lhSnapCor[sensor][0] = valid ? m1->correctedAngles[0] : 0.0f;
+    lhSnapCor[sensor][1] = valid ? m1->correctedAngles[1] : 0.0f;
+  }
+  lhSnapBs = (uint8_t)baseStation;
+  lhSnapMask = mask;
+
+  // Lighthouse-only position, crossing beams (log only)
+  const uint8_t allSensors = (1 << PULSE_PROCESSOR_N_SENSORS) - 1;
+  lhPairCacheValid[baseStation] = (mask == allSensors) && appState->bsGeometry[baseStation].valid;
+  if (lhPairCacheValid[baseStation]) {
+    for (int sensor = 0; sensor < PULSE_PROCESSOR_N_SENSORS; sensor++) {
+      lhPairCache[baseStation][sensor][0] = lhSnapCor[sensor][0];
+      lhPairCache[baseStation][sensor][1] = lhSnapCor[sensor][1];
+    }
+    lhPairCacheMs[baseStation] = now_ms;
+  }
+
+  lhSnapPosOk = 0;
+  lhSnapPair = 0xFF;
+  if (lhPairCacheValid[baseStation]) {
+    int other = -1;
+    uint32_t bestAge = UINT32_MAX;
+    for (int bs = 0; bs < CONFIG_DECK_LIGHTHOUSE_MAX_N_BS; bs++) {
+      if (bs == baseStation || !lhPairCacheValid[bs] || !appState->bsGeometry[bs].valid) {
+        continue;
+      }
+      const uint32_t age = now_ms - lhPairCacheMs[bs];
+      if (age <= lhPairMaxMs && age < bestAge) {
+        bestAge = age;
+        other = bs;
+      }
+    }
+    if (other >= 0) {
+      float sum[3] = {0.0f, 0.0f, 0.0f};
+      float deltaSum = 0.0f;
+      int used = 0;
+      for (int sensor = 0; sensor < PULSE_PROCESSOR_N_SENSORS; sensor++) {
+        vec3d position;
+        float delta;
+        if (lighthouseGeometryGetPositionFromRayIntersection(&appState->bsGeometry[baseStation], &appState->bsGeometry[other],
+              lhPairCache[baseStation][sensor], lhPairCache[other][sensor], position, &delta)) {
+          sum[0] += position[0];
+          sum[1] += position[1];
+          sum[2] += position[2];
+          deltaSum += delta;
+          used++;
+        }
+      }
+      if (used == PULSE_PROCESSOR_N_SENSORS) {
+        lhSnapPos[0] = sum[0] / used;
+        lhSnapPos[1] = sum[1] / used;
+        lhSnapPos[2] = sum[2] / used;
+        lhSnapDelta = deltaSum / used;
+        lhSnapPosOk = 1;
+        lhSnapPair = (uint8_t)other;
+      }
+    }
+  }
+
+  eventTrigger(&eventTrigger_lhBs);
+}
+
 static void convertV2AnglesToV1Angles(pulseProcessorResult_t* angles) {
   for (int sensor = 0; sensor < PULSE_PROCESSOR_N_SENSORS; sensor++) {
     for (int bs = 0; bs < CONFIG_DECK_LIGHTHOUSE_MAX_N_BS; bs++) {
@@ -451,6 +556,7 @@ static void usePulseResult(pulseProcessor_t *appState, pulseProcessorResult_t* a
       locSrvSendLighthouseAngle(baseStation, angles, now_ms);
 
       updateAngleLogInfo(angles, baseStation);
+      updateAngleSnapshot(appState, angles, baseStation, now_ms);
 
       if (2 == estimationMethod) {
         // No position estimation on board. This is done here rather than in the switch below since
@@ -948,9 +1054,46 @@ LOG_ADD(LOG_UINT8, mask3, &lhBsSensorMask[3])
 LOG_GROUP_STOP(lighthouse)
 
 /**
+ * Snapshot of one base station update, logged by the "lhBs" event (see updateAngleSnapshot()).
+ * bs = base station, mask = sensors with both sweeps, raw<s>x/y = estimator input [rad],
+ * cor<s>x/y = calibrated V1-style angles [rad], x/y/z = Lighthouse-only position [m] (posOk = 1),
+ * pair = other base station of the crossing beams, delta = mean ray distance [m].
+ */
+LOG_GROUP_START(lhSnap)
+LOG_ADD(LOG_UINT8, bs, &lhSnapBs)
+LOG_ADD(LOG_UINT8, mask, &lhSnapMask)
+LOG_ADD(LOG_FLOAT, raw0x, &lhSnapRaw[0][0])
+LOG_ADD(LOG_FLOAT, raw0y, &lhSnapRaw[0][1])
+LOG_ADD(LOG_FLOAT, raw1x, &lhSnapRaw[1][0])
+LOG_ADD(LOG_FLOAT, raw1y, &lhSnapRaw[1][1])
+LOG_ADD(LOG_FLOAT, raw2x, &lhSnapRaw[2][0])
+LOG_ADD(LOG_FLOAT, raw2y, &lhSnapRaw[2][1])
+LOG_ADD(LOG_FLOAT, raw3x, &lhSnapRaw[3][0])
+LOG_ADD(LOG_FLOAT, raw3y, &lhSnapRaw[3][1])
+LOG_ADD(LOG_FLOAT, cor0x, &lhSnapCor[0][0])
+LOG_ADD(LOG_FLOAT, cor0y, &lhSnapCor[0][1])
+LOG_ADD(LOG_FLOAT, cor1x, &lhSnapCor[1][0])
+LOG_ADD(LOG_FLOAT, cor1y, &lhSnapCor[1][1])
+LOG_ADD(LOG_FLOAT, cor2x, &lhSnapCor[2][0])
+LOG_ADD(LOG_FLOAT, cor2y, &lhSnapCor[2][1])
+LOG_ADD(LOG_FLOAT, cor3x, &lhSnapCor[3][0])
+LOG_ADD(LOG_FLOAT, cor3y, &lhSnapCor[3][1])
+LOG_ADD(LOG_UINT8, posOk, &lhSnapPosOk)
+LOG_ADD(LOG_UINT8, pair, &lhSnapPair)
+LOG_ADD(LOG_FLOAT, x, &lhSnapPos[0])
+LOG_ADD(LOG_FLOAT, y, &lhSnapPos[1])
+LOG_ADD(LOG_FLOAT, z, &lhSnapPos[2])
+LOG_ADD(LOG_FLOAT, delta, &lhSnapDelta)
+LOG_GROUP_STOP(lhSnap)
+
+/**
  * Parameters and settings for the Lighthouse positioning system
  */
 PARAM_GROUP_START(lighthouse)
+/**
+ * @brief Max age [ms] of the other base station's angles for the logged Lighthouse-only position (lhSnap)
+ */
+PARAM_ADD(PARAM_UINT16, pairMs, &lhPairMaxMs)
 /**
  * @brief Estimation Method: 0:CrossingBeam,  1:Sweep in EKF (default: 1)
  */

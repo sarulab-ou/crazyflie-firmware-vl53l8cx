@@ -79,6 +79,7 @@
 #endif
 
 #include "vl53l8cx_api.h"
+#include "eventtrigger.h"
 #include "../deck/interface/deck_spi.h"
 #include "stm32f4xx_spi.h"
 
@@ -195,18 +196,54 @@ int Ranging_Basic_init(uint16_t DevAddr, VL53L8CX_Configuration* Dev)
         return 0;
     }
 
-    status = vl53l8cx_set_ranging_frequency_hz(Dev, 30);
+    /* Resolution and frequency come from Kconfig (VL53L8CX_MODE_4X4 /
+     * VL53L8CX_MODE_8X8, see vl53l8cx_api.h). The resolution must be set
+     * BEFORE the ranging frequency; max frequency 15 Hz in 8x8, 60 Hz in 4x4. */
+    status = vl53l8cx_set_resolution(Dev, VL53L8CX_ACTIVE_RESOLUTION);
+    if (status != VL53L8CX_STATUS_OK)
+    {
+        led_debug(3000, 5, LED_BLUE_L);
+        return 0;
+    }
+
+    status = vl53l8cx_set_ranging_frequency_hz(Dev, VL53L8CX_FREQ_HZ);
     if (status != VL53L8CX_STATUS_OK)
     {
         led_debug(3000, 6, LED_BLUE_L);
         return 0;
     }else{
-        led_debug(100, (DevAddr+1) * 10, LED_GREEN_L);
+        // led_debug(100, (DevAddr+1) * 10, LED_GREEN_L);
         return 1;
     }
 }
 
 uint8_t DevAddr[11];
+
+/* uSD logging of the 64 zones: one event per logged sensor, fired right
+ * after that sensor's new data was copied into vl53l8cxToFDist[]. In
+ * config.txt use "on:tof64s0" ... followed by vl53l8cx_s0.d0 .. d63, so each
+ * record holds exactly one fresh 8x8 frame (a fixedFrequency stream can take
+ * at most 128 variables and would also repeat / skip frames). */
+EVENTTRIGGER(tof64s0)
+EVENTTRIGGER(tof64s1)
+EVENTTRIGGER(tof64s2)
+EVENTTRIGGER(tof64s5)
+EVENTTRIGGER(tof64s6)
+EVENTTRIGGER(tof64s7)
+
+static void vl53l8cxTriggerZoneLog(uint8_t sensor)
+{
+    switch (sensor)
+    {
+    case 0: eventTrigger(&eventTrigger_tof64s0); break;
+    case 1: eventTrigger(&eventTrigger_tof64s1); break;
+    case 2: eventTrigger(&eventTrigger_tof64s2); break;
+    case 5: eventTrigger(&eventTrigger_tof64s5); break;
+    case 6: eventTrigger(&eventTrigger_tof64s6); break;
+    case 7: eventTrigger(&eventTrigger_tof64s7); break;
+    default: break;
+    }
+}
 /* Gget_Ranging() の所要時間[us]。vl53l8cx_get_tof_task で計測し SD/ログに出す。 */
 uint32_t vl53l8cxRangingUs = 0;
 void Gget_Ranging()
@@ -214,12 +251,17 @@ void Gget_Ranging()
     // uint8_t status, loop, isAlive, isReady;
     // char i;
     int k;
+    /* Poll times for the per-sensor frame timestamps (vl53l8cx_t log group).
+     * A frame read in this poll finished in (prevPollUs, pollUs]. */
+    static uint32_t prevPollUs = 0;
+    const uint32_t pollUs = (uint32_t)usecTimestamp();
 
     for (k = 0; k < vl53l8cx_NUM_SENSORS; k++) DevAddr[k] = 0xFF;
     k = Ser_IT();  // In The platform.cpp
 
     if (k == 0)
     {
+        prevPollUs = pollUs;
         return;
     }
 
@@ -236,14 +278,15 @@ void Gget_Ranging()
     if ((k & 0x8000) != 0) DevAddr[0] = 0;
     for (k = 0; k < vl53l8cx_NUM_SENSORS; k++)
     {
-        if (DevAddr[k] != 0xFF)
+        /* Only sensors enabled in Kconfig are ranged (VL53L8CX_SENSOR_MASK). */
+        if (DevAddr[k] != 0xFF && VL53L8CX_SENSOR_ENABLED(DevAddr[k]))
         {
             MDev[DevAddr[k]].platform.address = DevAddr[k];
             vl53l8cx_get_ranging_data(&MDev[DevAddr[k]], &Results);
 
             int32_t tofTotal = 0;
             int32_t count = 0;
-            for (int z = 0; z < 16; z++)
+            for (int z = 0; z < VL53L8CX_ACTIVE_ZONES; z++)
             {
                 int16_t dist = Results.distance_mm[VL53L8CX_NB_TARGET_PER_ZONE * z];
                 // uint8_t st = Results.target_status[VL53L8CX_NB_TARGET_PER_ZONE * z];
@@ -255,9 +298,16 @@ void Gget_Ranging()
                 }
             }
             vl53l8cxToFAvg[DevAddr[k]] = count > 0 ? tofTotal / (float)count : 0.0f;
+            /* Timing of this frame: data-ready seen at pollUs (not yet at
+             * prevPollUs), copied at readUs. streamcount = sensor frame counter. */
+            vl53l8cxRdyUs[DevAddr[k]] = pollUs;
+            vl53l8cxPrvUs[DevAddr[k]] = prevPollUs;
+            vl53l8cxReadUs[DevAddr[k]] = (uint32_t)usecTimestamp();
+            vl53l8cxStreamCnt[DevAddr[k]] = MDev[DevAddr[k]].streamcount;
             /* このセンサーだけが新しい測距値を得た。ToF オドメトリは
              * このカウンタを見て、更新のあったセンサーだけを使う。 */
             vl53l8cxSensorSeq[DevAddr[k]]++;
+            vl53l8cxTriggerZoneLog(DevAddr[k]);
 
             // led_debug(200, (DevAddr[k] + 1) * 5, LED_BLUE_L);
             // for (i = 0; i < 16; i++)
@@ -284,14 +334,20 @@ void Gget_Ranging()
 
     /* 1スイープ完了。ToF オドメトリタスクがこのカウンタで新フレームを検出する。 */
     vl53l8cxFrameSeq++;
+    prevPollUs = pollUs;
 }
 
 void Gget_Ranging_init()
 {
   int i = 0;
   uint8_t isInited = 0;
-  // この部分は謎
+  /* Initialise only the sensors enabled in Kconfig; retry each one until it
+   * comes up (as before). Disabled sensors are skipped entirely. */
   while(i < vl53l8cx_NUM_SENSORS){
+    if(!VL53L8CX_SENSOR_ENABLED(i)){
+      i++;
+      continue;
+    }
     isInited = Ranging_Basic_init(i, &MDev[i]);
     if(isInited == 1){
       i++;
@@ -317,6 +373,7 @@ void vl53l8cx_get_tof_task(void *param){
   spiBeginTransaction(SPI_BAUDRATE_2MHZ);
   uint8_t status,addr;
   for(addr = 0; addr < vl53l8cx_NUM_SENSORS; addr++){
+        if(!VL53L8CX_SENSOR_ENABLED(addr)) continue;
         status = vl53l8cx_start_ranging(&MDev[addr]);
         if(status){
             ledClearAll();
@@ -327,7 +384,13 @@ void vl53l8cx_get_tof_task(void *param){
     xSemaphoreGive(vl53l8cxGetTofDoneSem);
     // 正確に10Hzで回すため、処理時間を吸収する vTaskDelayUntil を使う
     TickType_t xLastWakeTime = xTaskGetTickCount();
-    const TickType_t xPeriod = pdMS_TO_TICKS(100);  // 5Hz
+    /* SPI read rate from Kconfig (VL53L8CX_READ_HZ, 8x8 default 30 Hz ->
+     * 33 ms). Each poll reads the newest frame of every sensor whose
+     * data-ready flag is set, so polling faster than the ranging frequency
+     * picks up each new frame as early as possible (no frame is read twice).
+     * With a read rate below the ranging frequency frames are skipped. */
+    const uint32_t pollMs = 1000u / (uint32_t)VL53L8CX_READ_HZ;
+    const TickType_t xPeriod = pdMS_TO_TICKS(pollMs < 8u ? 8u : pollMs);
 
     systemWaitStart();
 

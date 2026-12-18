@@ -26,6 +26,8 @@
 #include "stm32f4xx_spi.h"
 #include "task.h"
 
+#define useCF_bl_2 1
+
 static deckPin_t CS0;
 static deckPin_t CS1;
 static deckPin_t CS2;
@@ -36,9 +38,16 @@ void init_IO()
 {
     // Spi.format(8, 3);
     // Spi.frequency(2500000);
-    CS0 = DECK_GPIO_IO1;
-    CS1 = DECK_GPIO_TX2;
-    CS2 = DECK_GPIO_IO2;
+    if (useCF_bl_2 == 0){
+        CS0 = DECK_GPIO_TX1;
+        CS1 = DECK_GPIO_IO1;
+        CS2 = DECK_GPIO_IO2;
+    }else{
+        CS0 = DECK_GPIO_IO1;
+        CS1 = DECK_GPIO_TX2;
+        CS2 = DECK_GPIO_IO2;
+    }
+    
     pinMode(CS0, OUTPUT);
     pinMode(CS1, OUTPUT);
     pinMode(CS2, INPUT);
@@ -242,7 +251,7 @@ uint8_t VL53L8CX_WrBulk(VL53L8CX_Platform *p_platform, uint16_t RegisterAdress, 
 // status is updated with I2C error status
 uint8_t VL53L8CX_RdMulti(VL53L8CX_Platform *p_platform, uint16_t RegisterAdress, uint8_t *p_values, uint32_t size)
 {
-    uint32_t n;
+    // uint32_t n;
     unsigned char rD;
     uint8_t status = 255;
     Sel_Dev(p_platform->address);
@@ -252,10 +261,12 @@ uint8_t VL53L8CX_RdMulti(VL53L8CX_Platform *p_platform, uint16_t RegisterAdress,
     cs_low(CS1);
     spiExchange(1, &read_addr_high, &rD);
     spiExchange(1, &read_addr_low, &rD);
-    for (n = 0x0; n < size; n++)
-    {
-        spiExchange(1, 0x00, &p_values[n]);
-    }
+    /* 高速化 (feat#6 と同じ): 1 バイトずつではなく size バイトを 1 回の DMA 転送で読む */
+    spiExchange(size, 0x00, p_values);
+    // for (n = 0x0; n < size; n++)
+    // {
+    //     spiExchange(1, 0x00, &p_values[n]);
+    // }
     cs_high(CS1);
     status = 0;
     return status;

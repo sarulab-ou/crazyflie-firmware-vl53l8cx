@@ -120,7 +120,7 @@
  * needs no driver-side changes: the exposed vl53l8cx.sN log var is a
  * whole-fan average, whose outer zones look at the floor and ceiling in a
  * 50 cm box and are useless for wall centering. */
-extern int16_t vl53l8cxToFDist[][16];
+extern int16_t vl53l8cxToFDist[][64];   /* 8x8 mode: zone = row * 8 + col */
 
 /* Sensor index map for wall centering (per user): front=s1, right=s6,
  * left=s5, back=s7. Up (hand trigger) stays s8. */
@@ -240,19 +240,22 @@ static inline float clampf(float x, float lo, float hi)
   return x;
 }
 
-/* Average of the central 4 zones (5, 6, 9, 10) of one vl53l8cx sensor, in
+/* Average of the central zones of one vl53l8cx sensor, in
  * metres. Only zones that actually returned a target (>0) are averaged;
  * returns <0 if none of the four did. Those four zones are the ones aimed
  * straight at the wall -- the outer zones of the 45 deg fan hit the floor
  * and ceiling at this range. */
 static float wallDist(int sensor)
 {
-  static const int zones[4] = {5, 6, 9, 10};
+  /* 8x8 mode: rows/cols 2..5 = the same field of view as the old 4x4
+   * central zones 5, 6, 9, 10. */
   int32_t sum = 0;
   int n = 0;
-  for (int i = 0; i < 4; i++) {
-    int16_t d = vl53l8cxToFDist[sensor][zones[i]];
-    if (d > 0) { sum += d; n++; }
+  for (int r = 2; r <= 5; r++) {
+    for (int c = 2; c <= 5; c++) {
+      int16_t d = vl53l8cxToFDist[sensor][r * 8 + c];
+      if (d > 0) { sum += d; n++; }
+    }
   }
   if (n == 0) return -1.0f;
   return 0.001f * (float)sum / (float)n;

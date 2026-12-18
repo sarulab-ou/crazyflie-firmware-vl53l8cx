@@ -377,17 +377,60 @@ extern "C"
         };
     };
 
+/* Number of sensor slots on the deck (s0..s8). Arrays below are indexed by
+ * the physical sensor number, whether or not that sensor is enabled. */
 #ifndef vl53l8cx_NUM_SENSORS
         #define vl53l8cx_NUM_SENSORS 9
 #endif
+/* Row stride / capacity of the per-sensor zone arrays (always 64, so the
+ * vl53l8cx_sN.d0..d63 logs exist in both modes). */
+#ifndef VL53L8CX_NB_ZONES
+        #define VL53L8CX_NB_ZONES VL53L8CX_RESOLUTION_8X8
+#endif
+
+/* ---- Active ranging configuration (Kconfig: "VL53L8CX resolution") ----
+ * VL53L8CX_ACTIVE_RESOLUTION : VL53L8CX_RESOLUTION_4X4 or _8X8
+ * VL53L8CX_ACTIVE_ZONES      : 16 or 64, zones filled per frame
+ *                              (index = row * VL53L8CX_ACTIVE_WIDTH + col)
+ * VL53L8CX_SENSOR_MASK       : bit N set = sensor sN is initialised/ranged
+ * VL53L8CX_FREQ_HZ           : ranging frequency inside every enabled sensor
+ * VL53L8CX_READ_HZ           : SPI read (poll) rate of the ranging task */
+#if defined(CONFIG_VL53L8CX_MODE_4X4)
+        #define VL53L8CX_ACTIVE_RESOLUTION VL53L8CX_RESOLUTION_4X4
+        #define VL53L8CX_ACTIVE_WIDTH      4
+        #define VL53L8CX_SENSOR_MASK       ((uint16_t)(CONFIG_VL53L8CX_4X4_SENSOR_MASK))
+        #define VL53L8CX_FREQ_HZ           (CONFIG_VL53L8CX_4X4_FREQ_HZ)
+        #define VL53L8CX_READ_HZ           (CONFIG_VL53L8CX_4X4_READ_HZ)
+#elif defined(CONFIG_VL53L8CX_MODE_8X8)
+        #define VL53L8CX_ACTIVE_RESOLUTION VL53L8CX_RESOLUTION_8X8
+        #define VL53L8CX_ACTIVE_WIDTH      8
+        #define VL53L8CX_SENSOR_MASK       ((uint16_t)(CONFIG_VL53L8CX_8X8_SENSOR_MASK))
+        #define VL53L8CX_FREQ_HZ           (CONFIG_VL53L8CX_8X8_FREQ_HZ)
+        #define VL53L8CX_READ_HZ           (CONFIG_VL53L8CX_8X8_READ_HZ)
+#else   /* no Kconfig (e.g. host builds): 8x8, s0 s1 s2 s5 s6 s7, 15 Hz */
+        #define VL53L8CX_ACTIVE_RESOLUTION VL53L8CX_RESOLUTION_8X8
+        #define VL53L8CX_ACTIVE_WIDTH      8
+        #define VL53L8CX_SENSOR_MASK       ((uint16_t)0x0E7)
+        #define VL53L8CX_FREQ_HZ           15
+        #define VL53L8CX_READ_HZ           30
+#endif
+#define VL53L8CX_ACTIVE_ZONES (VL53L8CX_ACTIVE_WIDTH * VL53L8CX_ACTIVE_WIDTH)
+#define VL53L8CX_SENSOR_ENABLED(n) \
+        ((n) < vl53l8cx_NUM_SENSORS && ((VL53L8CX_SENSOR_MASK >> (n)) & 1U))
         extern VL53L8CX_ResultsData Results;
         // extern VL53L8CX_Configuration Dev;  // Sensor configuration
         extern VL53L8CX_Configuration MDev[vl53l8cx_NUM_SENSORS];  // Sensor configuration for multiple sensors
-        extern float vl53l8cxToFAvg[vl53l8cx_NUM_SENSORS];  // Per-sensor average of the 16 zone distances [mm]
-        extern int16_t vl53l8cxToFDist[vl53l8cx_NUM_SENSORS][16];   // Per-sensor raw distance of each of the 16 zones [mm]
-        extern uint8_t vl53l8cxToFStatus[vl53l8cx_NUM_SENSORS][16]; // Per-sensor target_status of each of the 16 zones
+        extern float vl53l8cxToFAvg[vl53l8cx_NUM_SENSORS];  // Per-sensor average of the valid zone distances (64 zones) [mm]
+        extern int16_t vl53l8cxToFDist[vl53l8cx_NUM_SENSORS][VL53L8CX_NB_ZONES];   // Per-sensor raw distance of each of the 64 zones [mm]
+        extern uint8_t vl53l8cxToFStatus[vl53l8cx_NUM_SENSORS][VL53L8CX_NB_ZONES]; // Per-sensor target_status of each of the 64 zones
         extern volatile uint32_t vl53l8cxFrameSeq;                  // Incremented once per completed ranging sweep
         extern volatile uint32_t vl53l8cxSensorSeq[vl53l8cx_NUM_SENSORS]; // Per-sensor: incremented when that sensor delivers new data
+        /* Per-sensor timing of the latest frame [us, usecTimestamp() low 32 bit]:
+         * the frame finished ranging in (PrvUs, RdyUs]; ReadUs = copied to the arrays. */
+        extern uint32_t vl53l8cxRdyUs[vl53l8cx_NUM_SENSORS];
+        extern uint32_t vl53l8cxPrvUs[vl53l8cx_NUM_SENSORS];
+        extern uint32_t vl53l8cxReadUs[vl53l8cx_NUM_SENSORS];
+        extern uint8_t vl53l8cxStreamCnt[vl53l8cx_NUM_SENSORS];  // sensor's own frame counter
 
     uint8_t vl53l8cx_is_alive(VL53L8CX_Configuration *p_dev, uint8_t *p_is_alive);
 

@@ -93,7 +93,8 @@
  * uSD-card logging: TWO logical streams in one file (fixedFrequency = the
  * 9 vl53l8cx ranges; pose = position/attitude, triggered once per loop
  * below), decoded into two CSVs by sd_log_to_csv.py. Both gated by
- * `usd.logging`, turned on at takeoff and off at landing. See
+ * `usd.logging`, turned on when HOVER begins (takeoff complete) and off
+ * when the landing is complete (or on a crash). See
  * sdcard/config.txt.
  */
 #include <math.h>
@@ -112,6 +113,7 @@
 #include "log.h"
 #include "param.h"
 #include "tof_wall_angle.h"
+#include "system.h"
 
 #define DEBUG_MODULE "CHAMBER_BLTP"
 
@@ -144,7 +146,7 @@ static uint8_t startMission = 0;
 
 /* Hover height above the takeoff point. 0.25 m = centre of a 50 cm box. */
 static float takeoffHeight = 0.25f;   /* m */
-static float hoverTimeS    = 10.0f;   /* s, hover duration */
+static float hoverTimeS    = 30.0f;   /* s, hover duration */
 
 /* Time to keep all props at idle (armed, zero thrust) before takeoff. */
 static float armDwellS = 3.0f;
@@ -604,6 +606,12 @@ void appMain(void)
   // DEBUG_PRINT("Set estimator to Kalman\n");
   paramSetInt(idEstimator, 2);
 
+  /* Auto start (instead of the hand trigger): wait for the system start,
+   * then begin the mission once -> WAIT_FOR_DECK -> PREARM -> ARMING.
+   * Runs once per boot (startMission is cleared after landing / crash). */
+  systemWaitStart();
+  startMission = 1;
+
   // DEBUG_PRINT("Brushless chamber hover app started\n");
 
   while (1) {
@@ -831,12 +839,6 @@ void appMain(void)
           break;
         }
 
-        if (!usdLoggingActive) {
-          // DEBUG_PRINT("Start uSD logging\n");
-          paramSetInt(idUsdLogging, 1);
-          usdLoggingActive = true;
-        }
-
         float t = (float)(xTaskGetTickCount() - stateStartTick) / (float)configTICK_RATE_HZ;
         float a = clampf(t / takeoffTime_s, 0.0f, 1.0f);
         phaseElapsedSLog = t;
@@ -863,6 +865,13 @@ void appMain(void)
           }
           yawCmdDeg = holdYawDeg;   /* start from where takeoff left us */
           yawLastTick = xTaskGetTickCount();
+          /* uSD log: from the start of HOVER until the landing is complete
+           * (closed in APP_LAND, or on a crash / return to IDLE). */
+          if (!usdLoggingActive) {
+            // DEBUG_PRINT("Start uSD logging\n");
+            paramSetInt(idUsdLogging, 1);
+            usdLoggingActive = true;
+          }
           appState = APP_HOVER;
           stateStartTick = xTaskGetTickCount();
         }
